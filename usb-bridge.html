@@ -3,110 +3,283 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DroidCam USB Bridge</title>
+  <title>DroidCam USB Bridge — FlashBooth Pro</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
-    .row { display: flex; gap: 8px; margin-bottom: 12px; }
-    select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; font-size: 14px; }
-    select { flex: 1; background: #1e293b; color: #f8fafc; }
-    button { background: #10b981; color: #052e16; font-weight: 700; cursor: pointer; border: none; }
-    button.secondary { background: #334155; color: #f8fafc; }
-    video { width: 100%; max-height: 65vh; background: #000; border-radius: 12px; display: block; }
-    .status { margin-top: 10px; font-size: 13px; color: #94a3b8; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      margin: 0;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 100vh;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    select, button {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      font-size: 14px;
+    }
+    select {
+      flex: 1 1 240px;
+      background: #1e293b;
+      color: #f8fafc;
+    }
+    button {
+      background: #10b981;
+      color: #052e16;
+      font-weight: 700;
+      cursor: pointer;
+      border: none;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.secondary {
+      background: #334155;
+      color: #f8fafc;
+    }
+    .stage {
+      position: relative;
+      flex: 1;
+      min-height: 320px;
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      max-height: 72vh;
+      object-fit: contain;
+      display: block;
+    }
+    .flash {
+      position: absolute;
+      inset: 0;
+      background: #ffffff;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease-out;
+    }
+    .flash.active { opacity: 0.95; }
+    .status {
+      font-size: 13px;
+      color: #94a3b8;
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      color: #34d399;
+      font-weight: 600;
+    }
   </style>
 </head>
 <body>
-  <div class="row">
-    <select id="cameraSelect"><option value="">Scanning cameras...</option></select>
+  <div class="toolbar">
+    <select id="cameraSelect" aria-label="Camera device">
+      <option value="">Scanning cameras...</option>
+    </select>
     <button class="secondary" id="btnRefresh" type="button">Refresh</button>
-    <button id="btnCapture" type="button" disabled>Capture & Send</button>
+    <button id="btnCapture" type="button" disabled>Capture &amp; Send</button>
   </div>
-  <video id="preview" autoplay playsinline muted></video>
-  <div class="status" id="status">Requesting camera permission...</div>
+
+  <div class="stage">
+    <video id="preview" autoplay playsinline muted></video>
+    <div id="flash" class="flash"></div>
+  </div>
+
+  <div class="status">
+    <span id="statusText">Requesting camera permission...</span>
+    <span class="pill" id="detectedTag">Waiting for DroidCam</span>
+  </div>
 
   <script>
-    const ALLOWED_ORIGINS = [
-      'https://script.google.com',
-      'https://script.googleusercontent.com'
+    const ALLOWED_OPENER_SUFFIXES = [
+      'script.google.com',
+      'googleusercontent.com'
     ];
 
     const selectEl = document.getElementById('cameraSelect');
     const videoEl = document.getElementById('preview');
-    const statusEl = document.getElementById('status');
+    const statusEl = document.getElementById('statusText');
+    const detectedEl = document.getElementById('detectedTag');
+    const flashEl = document.getElementById('flash');
     const btnCapture = document.getElementById('btnCapture');
+    const btnRefresh = document.getElementById('btnRefresh');
+
     let currentStream = null;
     let openerOrigin = '*';
+    let hasOpenerHandshake = false;
 
-    function isAllowedOrigin(origin) {
-      return ALLOWED_ORIGINS.includes(origin) || origin.endsWith('.googleusercontent.com');
+    function isAllowedOpenerOrigin(origin) {
+      if (!origin || origin === 'null') return false;
+      try {
+        const host = new URL(origin).hostname.toLowerCase();
+        return ALLOWED_OPENER_SUFFIXES.some(
+          (suffix) => host === suffix || host.endsWith('.' + suffix)
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function scoreCameraLabel(label) {
+      const text = (label || '').toLowerCase();
+      if (text.includes('droidcam')) return 100;
+      if (text.includes('obs virtual')) return 80;
+      if (text.includes('virtual')) return 60;
+      return 10;
     }
 
     async function loadCameras() {
+      btnCapture.disabled = true;
+      statusEl.textContent = 'Requesting camera permission...';
+
       try {
-        // Trigger permission prompt once so labels (including DroidCam) populate.
-        const tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        tempStream.getTracks().forEach(t => t.stop());
+        const probe = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        probe.getTracks().forEach((t) => t.stop());
 
         const devices = await navigator.mediaDevices.enumerateDevices();
-        const cams = devices.filter(d => d.kind === 'videoinput');
-        selectEl.innerHTML = '';
+        const cams = devices
+          .filter((d) => d.kind === 'videoinput')
+          .sort((a, b) => scoreCameraLabel(b.label) - scoreCameraLabel(a.label));
 
-        cams.forEach((cam, i) => {
+        selectEl.innerHTML = '';
+        if (!cams.length) {
+          selectEl.innerHTML = '<option value="">No cameras detected</option>';
+          detectedEl.textContent = 'No video input';
+          statusEl.textContent = 'Check DroidCam PC Client & Windows Camera permissions.';
+          return;
+        }
+
+        cams.forEach((cam, idx) => {
           const opt = document.createElement('option');
           opt.value = cam.deviceId;
-          opt.textContent = cam.label || `Camera ${i + 1}`;
-          if (/droidcam|obs|virtual/i.test(opt.textContent)) opt.selected = true;
+          opt.textContent = cam.label || `Camera ${idx + 1}`;
           selectEl.appendChild(opt);
         });
 
-        if (cams.length) {
-          await startCamera(selectEl.value);
-        } else {
-          statusEl.textContent = 'No video input devices found.';
-        }
+        const topLabel = cams[0].label || 'Camera 1';
+        detectedEl.textContent = /droidcam/i.test(topLabel)
+          ? `Detected: ${topLabel}`
+          : `Selected: ${topLabel}`;
+
+        await startCamera(cams[0].deviceId);
       } catch (err) {
-        statusEl.textContent = `Camera error: ${err.name} — ${err.message}`;
+        detectedEl.textContent = 'Permission / Driver Error';
+        statusEl.textContent = `${err.name}: ${err.message}`;
       }
     }
 
     async function startCamera(deviceId) {
-      if (currentStream) currentStream.getTracks().forEach(t => t.stop());
-      currentStream = await navigator.mediaDevices.getUserMedia({
-        video: { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      if (currentStream) {
+        currentStream.getTracks().forEach((t) => t.stop());
+        currentStream = null;
+      }
+
+      const constraints = {
+        video: {
+          deviceId: deviceId ? { exact: deviceId } : undefined,
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        },
         audio: false
-      });
+      };
+
+      currentStream = await navigator.mediaDevices.getUserMedia(constraints);
       videoEl.srcObject = currentStream;
+      await videoEl.play().catch(() => {});
       btnCapture.disabled = false;
-      statusEl.textContent = 'Live feed ready.';
+      statusEl.textContent = 'Live feed ready. Waiting for station trigger or click Capture & Send.';
     }
 
-    function captureAndSend() {
-      if (!videoEl.videoWidth) return;
+    function playFlash() {
+      flashEl.classList.add('active');
+      setTimeout(() => flashEl.classList.remove('active'), 260);
+    }
+
+    function captureAndSend(filterCss) {
+      if (!videoEl.videoWidth || !videoEl.videoHeight) {
+        statusEl.textContent = 'Video frame not ready yet.';
+        return;
+      }
+
+      playFlash();
+
       const canvas = document.createElement('canvas');
       canvas.width = videoEl.videoWidth;
       canvas.height = videoEl.videoHeight;
-      canvas.getContext('2d').drawImage(videoEl, 0, 0);
-      const dataUrl = canvas.toDataURL('image/png');
+      const ctx = canvas.getContext('2d');
+
+      if (filterCss && filterCss !== 'none') {
+        ctx.filter = filterCss;
+      }
+      ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+
+      const dataUrl = canvas.toDataURL('image/png', 1.0);
 
       if (window.opener && !window.opener.closed) {
-        window.opener.postMessage({ type: 'DROIDCAM_PHOTO', dataUrl }, openerOrigin);
-        statusEl.textContent = 'Sent photo to Apps Script station.';
+        const targetOrigin = hasOpenerHandshake ? openerOrigin : '*';
+        window.opener.postMessage(
+          {
+            type: 'DROIDCAM_PHOTO',
+            dataUrl,
+            width: canvas.width,
+            height: canvas.height,
+            deviceLabel: selectEl.options[selectEl.selectedIndex]?.text || 'DroidCam'
+          },
+          targetOrigin
+        );
+        statusEl.textContent = `Sent ${canvas.width}x${canvas.height} frame to Apps Script station.`;
       } else {
-        statusEl.textContent = 'Station window closed; reopen from Apps Script.';
+        statusEl.textContent = 'Station window is closed. Reopen from Apps Script.';
       }
     }
 
     window.addEventListener('message', (event) => {
-      if (!isAllowedOrigin(event.origin)) return;
+      if (!isAllowedOpenerOrigin(event.origin)) return;
       openerOrigin = event.origin;
-      if (event.data && event.data.type === 'TRIGGER_CAPTURE') {
-        captureAndSend();
+      hasOpenerHandshake = true;
+
+      const payload = event.data || {};
+      if (payload.type === 'TRIGGER_CAPTURE') {
+        captureAndSend(payload.filter);
+      } else if (payload.type === 'BRIDGE_PING') {
+        event.source?.postMessage({ type: 'BRIDGE_READY' }, event.origin);
       }
     });
 
-    selectEl.addEventListener('change', () => startCamera(selectEl.value));
-    document.getElementById('btnRefresh').addEventListener('click', loadCameras);
-    btnCapture.addEventListener('click', captureAndSend);
+    selectEl.addEventListener('change', () => {
+      const opt = selectEl.options[selectEl.selectedIndex];
+      detectedEl.textContent = opt ? `Selected: ${opt.textContent}` : 'Camera changed';
+      startCamera(selectEl.value).catch((err) => {
+        statusEl.textContent = `${err.name}: ${err.message}`;
+      });
+    });
+
+    btnRefresh.addEventListener('click', loadCameras);
+    btnCapture.addEventListener('click', () => captureAndSend('none'));
+
+    window.addEventListener('beforeunload', () => {
+      if (currentStream) {
+        currentStream.getTracks().forEach((t) => t.stop());
+      }
+    });
+
     loadCameras();
   </script>
 </body>
