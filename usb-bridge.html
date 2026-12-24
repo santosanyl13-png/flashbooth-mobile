@@ -108,7 +108,7 @@
   </div>
 
   <script>
-    const ALLOWED_OPENER_SUFFIXES = [
+    const ALLOWED_OPENER_HOSTS = [
       'script.google.com',
       'googleusercontent.com'
     ];
@@ -124,13 +124,14 @@
     let currentStream = null;
     let openerOrigin = '*';
     let hasOpenerHandshake = false;
+    let lastFilterCss = 'none';
 
     function isAllowedOpenerOrigin(origin) {
       if (!origin || origin === 'null') return false;
       try {
         const host = new URL(origin).hostname.toLowerCase();
-        return ALLOWED_OPENER_SUFFIXES.some(
-          (suffix) => host === suffix || host.endsWith('.' + suffix)
+        return ALLOWED_OPENER_HOSTS.some(
+          (allowed) => host === allowed || host.endsWith('.' + allowed)
         );
       } catch (_) {
         return false;
@@ -143,6 +144,17 @@
       if (text.includes('obs virtual')) return 80;
       if (text.includes('virtual')) return 60;
       return 10;
+    }
+
+    function sendBridgeReady(targetOrigin) {
+      if (!window.opener || window.opener.closed) return;
+      window.opener.postMessage(
+        {
+          type: 'BRIDGE_READY',
+          deviceLabel: selectEl.options[selectEl.selectedIndex]?.text || 'DroidCam'
+        },
+        targetOrigin || '*'
+      );
     }
 
     async function loadCameras() {
@@ -179,6 +191,9 @@
           : `Selected: ${topLabel}`;
 
         await startCamera(cams[0].deviceId);
+        if (window.opener && !window.opener.closed) {
+          sendBridgeReady(hasOpenerHandshake ? openerOrigin : '*');
+        }
       } catch (err) {
         detectedEl.textContent = 'Permission / Driver Error';
         statusEl.textContent = `${err.name}: ${err.message}`;
@@ -225,8 +240,9 @@
       canvas.height = videoEl.videoHeight;
       const ctx = canvas.getContext('2d');
 
-      if (filterCss && filterCss !== 'none') {
-        ctx.filter = filterCss;
+      const activeFilter = filterCss || lastFilterCss;
+      if (activeFilter && activeFilter !== 'none') {
+        ctx.filter = activeFilter;
       }
       ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
 
@@ -252,27 +268,37 @@
 
     window.addEventListener('message', (event) => {
       if (!isAllowedOpenerOrigin(event.origin)) return;
+
       openerOrigin = event.origin;
       hasOpenerHandshake = true;
 
       const payload = event.data || {};
-      if (payload.type === 'TRIGGER_CAPTURE') {
+      if (payload.type === 'BRIDGE_PING') {
+        if (payload.filter) lastFilterCss = payload.filter;
+        sendBridgeReady(event.origin);
+        statusEl.textContent = 'Connected to Apps Script station.';
+      } else if (payload.type === 'TRIGGER_CAPTURE') {
+        if (payload.filter) lastFilterCss = payload.filter;
         captureAndSend(payload.filter);
-      } else if (payload.type === 'BRIDGE_PING') {
-        event.source?.postMessage({ type: 'BRIDGE_READY' }, event.origin);
       }
     });
 
     selectEl.addEventListener('change', () => {
       const opt = selectEl.options[selectEl.selectedIndex];
       detectedEl.textContent = opt ? `Selected: ${opt.textContent}` : 'Camera changed';
-      startCamera(selectEl.value).catch((err) => {
-        statusEl.textContent = `${err.name}: ${err.message}`;
-      });
+      startCamera(selectEl.value)
+        .then(() => {
+          if (window.opener && !window.opener.closed) {
+            sendBridgeReady(hasOpenerHandshake ? openerOrigin : '*');
+          }
+        })
+        .catch((err) => {
+          statusEl.textContent = `${err.name}: ${err.message}`;
+        });
     });
 
     btnRefresh.addEventListener('click', loadCameras);
-    btnCapture.addEventListener('click', () => captureAndSend('none'));
+    btnCapture.addEventListener('click', () => captureAndSend(lastFilterCss));
 
     window.addEventListener('beforeunload', () => {
       if (currentStream) {
@@ -280,6 +306,9 @@
       }
     });
 
+    if (window.opener && !window.opener.closed) {
+      sendBridgeReady('*');
+    }
     loadCameras();
   </script>
 </body>
