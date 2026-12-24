@@ -17,35 +17,12 @@
       gap: 12px;
       min-height: 100vh;
     }
-    .toolbar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
-    }
-    select, button {
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid #334155;
-      font-size: 14px;
-    }
-    select {
-      flex: 1 1 240px;
-      background: #1e293b;
-      color: #f8fafc;
-    }
-    button {
-      background: #10b981;
-      color: #052e16;
-      font-weight: 700;
-      cursor: pointer;
-      border: none;
-    }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; font-size: 14px; }
+    select { flex: 1 1 240px; background: #1e293b; color: #f8fafc; }
+    button { background: #10b981; color: #052e16; font-weight: 700; cursor: pointer; border: none; }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    button.secondary {
-      background: #334155;
-      color: #f8fafc;
-    }
+    button.secondary { background: #334155; color: #f8fafc; }
     .stage {
       position: relative;
       flex: 1;
@@ -58,34 +35,11 @@
       align-items: center;
       justify-content: center;
     }
-    video {
-      width: 100%;
-      height: 100%;
-      max-height: 72vh;
-      object-fit: contain;
-      display: block;
-    }
-    .flash {
-      position: absolute;
-      inset: 0;
-      background: #ffffff;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.25s ease-out;
-    }
+    video { width: 100%; height: 100%; max-height: 72vh; object-fit: contain; display: block; }
+    .flash { position: absolute; inset: 0; background: #ffffff; opacity: 0; pointer-events: none; transition: opacity 0.25s ease-out; }
     .flash.active { opacity: 0.95; }
-    .status {
-      font-size: 13px;
-      color: #94a3b8;
-      display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-    }
-    .pill {
-      color: #34d399;
-      font-weight: 600;
-    }
+    .status { font-size: 13px; color: #94a3b8; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .pill { color: #34d399; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -108,10 +62,7 @@
   </div>
 
   <script>
-    const ALLOWED_OPENER_HOSTS = [
-      'script.google.com',
-      'googleusercontent.com'
-    ];
+    const ALLOWED_OPENER_HOSTS = ['script.google.com', 'googleusercontent.com'];
 
     const selectEl = document.getElementById('cameraSelect');
     const videoEl = document.getElementById('preview');
@@ -125,14 +76,15 @@
     let openerOrigin = '*';
     let hasOpenerHandshake = false;
     let lastFilterCss = 'none';
+    let previewTimer = null;
+    let previewCanvas = null;
+    let previewCtx = null;
 
     function isAllowedOpenerOrigin(origin) {
       if (!origin || origin === 'null') return false;
       try {
         const host = new URL(origin).hostname.toLowerCase();
-        return ALLOWED_OPENER_HOSTS.some(
-          (allowed) => host === allowed || host.endsWith('.' + allowed)
-        );
+        return ALLOWED_OPENER_HOSTS.some((h) => host === h || host.endsWith('.' + h));
       } catch (_) {
         return false;
       }
@@ -149,12 +101,53 @@
     function sendBridgeReady(targetOrigin) {
       if (!window.opener || window.opener.closed) return;
       window.opener.postMessage(
-        {
-          type: 'BRIDGE_READY',
-          deviceLabel: selectEl.options[selectEl.selectedIndex]?.text || 'DroidCam'
-        },
+        { type: 'BRIDGE_READY', deviceLabel: selectEl.options[selectEl.selectedIndex]?.text || 'DroidCam' },
         targetOrigin || '*'
       );
+    }
+
+    function stopPreviewMirror() {
+      if (previewTimer) {
+        clearInterval(previewTimer);
+        previewTimer = null;
+      }
+    }
+
+    function sendPreviewFrame() {
+      if (!window.opener || window.opener.closed) {
+        stopPreviewMirror();
+        return;
+      }
+      if (!videoEl.videoWidth || !videoEl.videoHeight) return;
+
+      if (!previewCanvas) {
+        previewCanvas = document.createElement('canvas');
+        previewCtx = previewCanvas.getContext('2d');
+      }
+
+      const targetW = 640;
+      const targetH = Math.max(1, Math.round((videoEl.videoHeight / videoEl.videoWidth) * targetW));
+      if (previewCanvas.width !== targetW || previewCanvas.height !== targetH) {
+        previewCanvas.width = targetW;
+        previewCanvas.height = targetH;
+      }
+
+      previewCtx.filter = lastFilterCss && lastFilterCss !== 'none' ? lastFilterCss : 'none';
+      previewCtx.drawImage(videoEl, 0, 0, targetW, targetH);
+
+      window.opener.postMessage(
+        {
+          type: 'BRIDGE_PREVIEW',
+          dataUrl: previewCanvas.toDataURL('image/jpeg', 0.5),
+          deviceLabel: selectEl.options[selectEl.selectedIndex]?.text || 'DroidCam'
+        },
+        hasOpenerHandshake ? openerOrigin : '*'
+      );
+    }
+
+    function startPreviewMirror() {
+      stopPreviewMirror();
+      previewTimer = setInterval(sendPreviewFrame, 300);
     }
 
     async function loadCameras() {
@@ -186,14 +179,10 @@
         });
 
         const topLabel = cams[0].label || 'Camera 1';
-        detectedEl.textContent = /droidcam/i.test(topLabel)
-          ? `Detected: ${topLabel}`
-          : `Selected: ${topLabel}`;
+        detectedEl.textContent = /droidcam/i.test(topLabel) ? `Detected: ${topLabel}` : `Selected: ${topLabel}`;
 
         await startCamera(cams[0].deviceId);
-        if (window.opener && !window.opener.closed) {
-          sendBridgeReady(hasOpenerHandshake ? openerOrigin : '*');
-        }
+        sendBridgeReady(hasOpenerHandshake ? openerOrigin : '*');
       } catch (err) {
         detectedEl.textContent = 'Permission / Driver Error';
         statusEl.textContent = `${err.name}: ${err.message}`;
@@ -206,20 +195,15 @@
         currentStream = null;
       }
 
-      const constraints = {
-        video: {
-          deviceId: deviceId ? { exact: deviceId } : undefined,
-          width: { ideal: 1920 },
-          height: { ideal: 1080 }
-        },
+      currentStream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: deviceId ? { exact: deviceId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 } },
         audio: false
-      };
-
-      currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+      });
       videoEl.srcObject = currentStream;
       await videoEl.play().catch(() => {});
       btnCapture.disabled = false;
-      statusEl.textContent = 'Live feed ready. Waiting for station trigger or click Capture & Send.';
+      statusEl.textContent = 'Live feed ready. Mirroring preview to station.';
+      startPreviewMirror();
     }
 
     function playFlash() {
@@ -232,33 +216,26 @@
         statusEl.textContent = 'Video frame not ready yet.';
         return;
       }
-
       playFlash();
 
       const canvas = document.createElement('canvas');
       canvas.width = videoEl.videoWidth;
       canvas.height = videoEl.videoHeight;
       const ctx = canvas.getContext('2d');
-
       const activeFilter = filterCss || lastFilterCss;
-      if (activeFilter && activeFilter !== 'none') {
-        ctx.filter = activeFilter;
-      }
+      ctx.filter = activeFilter && activeFilter !== 'none' ? activeFilter : 'none';
       ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
 
-      const dataUrl = canvas.toDataURL('image/png', 1.0);
-
       if (window.opener && !window.opener.closed) {
-        const targetOrigin = hasOpenerHandshake ? openerOrigin : '*';
         window.opener.postMessage(
           {
             type: 'DROIDCAM_PHOTO',
-            dataUrl,
+            dataUrl: canvas.toDataURL('image/png', 1.0),
             width: canvas.width,
             height: canvas.height,
             deviceLabel: selectEl.options[selectEl.selectedIndex]?.text || 'DroidCam'
           },
-          targetOrigin
+          hasOpenerHandshake ? openerOrigin : '*'
         );
         statusEl.textContent = `Sent ${canvas.width}x${canvas.height} frame to Apps Script station.`;
       } else {
@@ -268,7 +245,6 @@
 
     window.addEventListener('message', (event) => {
       if (!isAllowedOpenerOrigin(event.origin)) return;
-
       openerOrigin = event.origin;
       hasOpenerHandshake = true;
 
@@ -276,7 +252,6 @@
       if (payload.type === 'BRIDGE_PING') {
         if (payload.filter) lastFilterCss = payload.filter;
         sendBridgeReady(event.origin);
-        statusEl.textContent = 'Connected to Apps Script station.';
       } else if (payload.type === 'TRIGGER_CAPTURE') {
         if (payload.filter) lastFilterCss = payload.filter;
         captureAndSend(payload.filter);
@@ -287,28 +262,18 @@
       const opt = selectEl.options[selectEl.selectedIndex];
       detectedEl.textContent = opt ? `Selected: ${opt.textContent}` : 'Camera changed';
       startCamera(selectEl.value)
-        .then(() => {
-          if (window.opener && !window.opener.closed) {
-            sendBridgeReady(hasOpenerHandshake ? openerOrigin : '*');
-          }
-        })
-        .catch((err) => {
-          statusEl.textContent = `${err.name}: ${err.message}`;
-        });
+        .then(() => sendBridgeReady(hasOpenerHandshake ? openerOrigin : '*'))
+        .catch((err) => { statusEl.textContent = `${err.name}: ${err.message}`; });
     });
 
     btnRefresh.addEventListener('click', loadCameras);
     btnCapture.addEventListener('click', () => captureAndSend(lastFilterCss));
-
     window.addEventListener('beforeunload', () => {
-      if (currentStream) {
-        currentStream.getTracks().forEach((t) => t.stop());
-      }
+      stopPreviewMirror();
+      if (currentStream) currentStream.getTracks().forEach((t) => t.stop());
     });
 
-    if (window.opener && !window.opener.closed) {
-      sendBridgeReady('*');
-    }
+    if (window.opener && !window.opener.closed) sendBridgeReady('*');
     loadCameras();
   </script>
 </body>
