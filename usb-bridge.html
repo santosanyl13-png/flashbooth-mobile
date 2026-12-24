@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DroidCam USB Bridge</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+    .row { display: flex; gap: 8px; margin-bottom: 12px; }
+    select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; font-size: 14px; }
+    select { flex: 1; background: #1e293b; color: #f8fafc; }
+    button { background: #10b981; color: #052e16; font-weight: 700; cursor: pointer; border: none; }
+    button.secondary { background: #334155; color: #f8fafc; }
+    video { width: 100%; max-height: 65vh; background: #000; border-radius: 12px; display: block; }
+    .status { margin-top: 10px; font-size: 13px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <select id="cameraSelect"><option value="">Scanning cameras...</option></select>
+    <button class="secondary" id="btnRefresh" type="button">Refresh</button>
+    <button id="btnCapture" type="button" disabled>Capture & Send</button>
+  </div>
+  <video id="preview" autoplay playsinline muted></video>
+  <div class="status" id="status">Requesting camera permission...</div>
+
+  <script>
+    const ALLOWED_ORIGINS = [
+      'https://script.google.com',
+      'https://script.googleusercontent.com'
+    ];
+
+    const selectEl = document.getElementById('cameraSelect');
+    const videoEl = document.getElementById('preview');
+    const statusEl = document.getElementById('status');
+    const btnCapture = document.getElementById('btnCapture');
+    let currentStream = null;
+    let openerOrigin = '*';
+
+    function isAllowedOrigin(origin) {
+      return ALLOWED_ORIGINS.includes(origin) || origin.endsWith('.googleusercontent.com');
+    }
+
+    async function loadCameras() {
+      try {
+        // Trigger permission prompt once so labels (including DroidCam) populate.
+        const tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        tempStream.getTracks().forEach(t => t.stop());
+
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cams = devices.filter(d => d.kind === 'videoinput');
+        selectEl.innerHTML = '';
+
+        cams.forEach((cam, i) => {
+          const opt = document.createElement('option');
+          opt.value = cam.deviceId;
+          opt.textContent = cam.label || `Camera ${i + 1}`;
+          if (/droidcam|obs|virtual/i.test(opt.textContent)) opt.selected = true;
+          selectEl.appendChild(opt);
+        });
+
+        if (cams.length) {
+          await startCamera(selectEl.value);
+        } else {
+          statusEl.textContent = 'No video input devices found.';
+        }
+      } catch (err) {
+        statusEl.textContent = `Camera error: ${err.name} — ${err.message}`;
+      }
+    }
+
+    async function startCamera(deviceId) {
+      if (currentStream) currentStream.getTracks().forEach(t => t.stop());
+      currentStream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+        audio: false
+      });
+      videoEl.srcObject = currentStream;
+      btnCapture.disabled = false;
+      statusEl.textContent = 'Live feed ready.';
+    }
+
+    function captureAndSend() {
+      if (!videoEl.videoWidth) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = videoEl.videoWidth;
+      canvas.height = videoEl.videoHeight;
+      canvas.getContext('2d').drawImage(videoEl, 0, 0);
+      const dataUrl = canvas.toDataURL('image/png');
+
+      if (window.opener && !window.opener.closed) {
+        window.opener.postMessage({ type: 'DROIDCAM_PHOTO', dataUrl }, openerOrigin);
+        statusEl.textContent = 'Sent photo to Apps Script station.';
+      } else {
+        statusEl.textContent = 'Station window closed; reopen from Apps Script.';
+      }
+    }
+
+    window.addEventListener('message', (event) => {
+      if (!isAllowedOrigin(event.origin)) return;
+      openerOrigin = event.origin;
+      if (event.data && event.data.type === 'TRIGGER_CAPTURE') {
+        captureAndSend();
+      }
+    });
+
+    selectEl.addEventListener('change', () => startCamera(selectEl.value));
+    document.getElementById('btnRefresh').addEventListener('click', loadCameras);
+    btnCapture.addEventListener('click', captureAndSend);
+    loadCameras();
+  </script>
+</body>
+</html>
